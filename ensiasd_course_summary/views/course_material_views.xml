@@ -79,8 +79,8 @@
             </page>
             <page string="Formats et confidentialite">
               <p>Formats : PDF texte, DOCX, PPTX, ODT, XLSX, CSV, TXT, Markdown, HTML, XML et images.</p>
-              <p>Le texte est envoye au modele Ollama configure, qui tourne sur la machine locale.
-                 Seuls les resumes publies sont visibles par les etudiants.</p>
+              <p>Le texte et les images sont envoyes au modele Gemini configure via Internet.
+                 Seuls les resumes publies sont destines a etre consultes par les etudiants.</p>
             </page>
           </notebook>
         </sheet>

@@ -3,12 +3,12 @@
     <field name="name">ensiasd.course.summary.settings</field>
     <field name="model">res.config.settings</field>
     <field name="arch" type="xml">
-      <form string="Configuration d'Ollama">
+      <form string="Configuration de Gemini">
         <sheet>
-          <group string="IA locale">
-            <field name="ensiasd_ollama_model"/>
-            <field name="ensiasd_ollama_endpoint"/>
-            <div class="o_form_label">Ollama fonctionne localement : aucune cle API n'est necessaire. Installez d'abord le modele choisi sur cet ordinateur.</div>
+          <group string="Gemini API">
+            <field name="ensiasd_gemini_model"/>
+            <field name="ensiasd_gemini_api_key" password="True"/>
+            <div class="o_form_label">Une cle API Google AI Studio est requise. Les supports sont envoyes au service Gemini pour produire les resumes.</div>
           </group>
         </sheet>
         <footer>

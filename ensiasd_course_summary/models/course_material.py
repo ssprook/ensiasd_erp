@@ -1,4 +1,4 @@
-"""Support de cours + resume par IA locale (Ollama) pour Odoo 20.
+"""Support de cours + resume par Gemini API pour Odoo 20.
 
 Circuit : le professeur depose le support -> genere le resume -> le relit/corrige
 -> le valide et le publie -> l'etudiant le consulte (lecture seule).
@@ -23,9 +23,9 @@ IMAGE_FORMATS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}
 
 MAX_SOURCE_CHARS = 60000   # au-dela, le texte est tronque (signale dans le formulaire)
 CHUNK_SIZE = 6000          # taille d'un bloc (~1 800 tokens) : laisse de la place a la reponse dans le contexte
-NUM_CTX = 8192             # contexte demande a Ollama (son defaut, 4096, tronquait les reponses)
 MAX_NEW_TOKENS = 900       # plafond de longueur d'une reponse
-OLLAMA_TIMEOUT = 900       # secondes (attente dans la file d'Ollama comprise)
+GEMINI_TIMEOUT = 900       # secondes
+GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
 
 SYSTEM_PROMPT = (
     "Vous etes un assistant pedagogique. Repondez UNIQUEMENT en francais. "
@@ -156,47 +156,60 @@ class CourseMaterial(models.Model):
     @api.model
     def _ai_model_name(self):
         params = self.env['ir.config_parameter'].sudo()
-        return params.get_str('ensiasd_course_summary.ollama_model') or 'gemma3:4b'
+        return params.get_str('ensiasd_course_summary.gemini_model') or 'gemini-3.8-flash'
+
+    @api.model
+    def _gemini_api_key(self):
+        params = self.env['ir.config_parameter'].sudo()
+        return params.get_str('ensiasd_course_summary.gemini_api_key')
 
     @api.model
     def _call_ai(self, contents):
-        params = self.env['ir.config_parameter'].sudo()
         model = self._ai_model_name()
-        endpoint = params.get_str('ensiasd_course_summary.ollama_endpoint') or 'http://127.0.0.1:11434/api/chat'
-        instruction = SYSTEM_PROMPT
-        text_parts = [item.get('text', '') for item in contents if item.get('type') == 'input_text']
-        images = []
+        api_key = self._gemini_api_key()
+        if not api_key:
+            raise UserError(_("La cle API Gemini n'est pas configuree. Ouvrez Resume IA > Configuration."))
+
+        parts = []
         for item in contents:
-            if item.get('type') == 'input_image' and item.get('image_url'):
-                # L'API REST d'Ollama attend du Base64 sans le prefixe "data:".
-                images.append(item['image_url'].split(',', 1)[-1])
-        message = {'role': 'user', 'content': '\n\n'.join(text_parts)}
-        if images:
-            message['images'] = images
+            if item.get('type') == 'input_text':
+                parts.append({'text': item.get('text', '')})
+            elif item.get('type') == 'input_image' and item.get('image_url'):
+                data_url = item['image_url']
+                header, encoded = data_url.split(',', 1)
+                mime_type = header.split(';', 1)[0].split(':', 1)[-1]
+                parts.append({'inline_data': {'mime_type': mime_type, 'data': encoded}})
+
+        endpoint = '%s/%s:generateContent' % (GEMINI_API_BASE, model)
         body = json.dumps({
-            'model': model,
-            'messages': [{'role': 'system', 'content': instruction}, message],
-            'stream': False,
-            'options': {'temperature': 0.2, 'num_ctx': NUM_CTX, 'num_predict': MAX_NEW_TOKENS},
+            'systemInstruction': {'parts': [{'text': SYSTEM_PROMPT}]},
+            'contents': [{'role': 'user', 'parts': parts}],
+            'generationConfig': {'temperature': 0.2, 'maxOutputTokens': MAX_NEW_TOKENS},
         }).encode('utf-8')
         request = urllib.request.Request(endpoint, data=body, method='POST',
-                                         headers={'Content-Type': 'application/json'})
+                                         headers={'Content-Type': 'application/json', 'x-goog-api-key': api_key})
         try:
-            with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT) as response:
+            with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT) as response:
                 result = json.loads(response.read().decode('utf-8'))
         except urllib.error.HTTPError as error:
-            raise UserError(_("Ollama a refuse la demande (%s): %s") % (
+            raise UserError(_("Gemini a refuse la demande (%s): %s") % (
                 error.code, error.read().decode('utf-8', errors='replace')[:500]))
         except urllib.error.URLError as error:
-            raise UserError(_("Ollama est indisponible: %s. Installez Ollama puis executez 'ollama run %s'.") % (
-                error.reason, model))
+            raise UserError(_("L'API Gemini est inaccessible : %s") % error.reason)
         except (TimeoutError, OSError):
-            raise UserError(_("Ollama n'a pas repondu dans le delai de %s secondes.") % OLLAMA_TIMEOUT)
+            raise UserError(_("Gemini n'a pas repondu dans le delai de %s secondes.") % GEMINI_TIMEOUT)
         except ValueError:
-            raise UserError(_("Reponse d'Ollama illisible (JSON invalide)."))
-        answer = (result.get('message') or {}).get('content', '').strip()
+            raise UserError(_("Reponse de Gemini illisible (JSON invalide)."))
+        candidates = result.get('candidates') or []
+        answer = '\n'.join(
+            part.get('text', '') for part in (candidates[0].get('content') or {}).get('parts', [])
+            if part.get('text')
+        ).strip() if candidates else ''
         if not answer:
-            raise UserError(_("Ollama n'a retourne aucun texte exploitable."))
+            details = (result.get('promptFeedback') or {}).get('blockReason')
+            if details:
+                raise UserError(_("Gemini a bloque la demande (%s).") % details)
+            raise UserError(_("Gemini n'a retourne aucun texte exploitable."))
         return self._clean_summary(answer)
 
     @staticmethod
